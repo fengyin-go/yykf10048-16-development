@@ -71,6 +71,48 @@ npm run dev
 | 命名空间 | `namespace` | 命名空间 | 空间名称、隔离级别、资源限制 |
 | 熔断规则 | `circuit` | 熔断规则 | 规则名称、失败阈值、半开探测 |
 
+## 配额交接周期核对（值班导入）
+
+配额模块在通用 CRUD 之外，内置面向值班交接的「周期核对表」能力
+（领域逻辑见 `backend/app/services/quota_reconcile.py`，接口见
+`backend/app/routers/quota_reconcile.py`，前端在配额工作台顶部的
+`QuotaHandoverPanel.vue`）。
+
+- 导入核对表：`POST /api/quota/import`
+  - JSON：`{"rows":[{"任务类型":"Q-A","周期类型":"每日","最大调用":20}, ...]}`，
+    也支持 `{"content":"Q-A,每日,20\nQ-B,每小时,4\n"}` 或直接以 `text/csv`
+    请求体提交；`POST /api/quota/import-file` 支持 multipart 文件。
+  - 行格式兼容 `Q-A,每日,20`、`Q-A 每日 20 次`、`Q-A=20`（周期取默认）等写法。
+  - 逐行校验：负数、非整数、缺任务类型等无效行被拒绝，返回结构化输入问题
+    （`rejected_rows[].code/message/problem`），**不会生成可用额度**；
+    合法行照常验收并生成新的周期版本。
+  - 幂等：按核对表内容指纹（或显式 `table_no`）去重，重复导入同一张核对表
+    只生效一次配额变更，返回 `idempotent: true`，不重复建版本、不返还占用。
+- 更正无效行：`POST /api/quota/correct` 或
+  `POST /api/quota/rows/{row_id}/correct`（`{"最大调用":4,"周期类型":"每小时"}`），
+  更正后生成新周期版本；仍非法时返回 400 输入问题。
+- 周期版本与台账：`GET /api/quota/versions`、
+  `GET /api/quota/periods/{version_id}/ledger`、`GET /api/quota/ledger`。
+  每次验收导入生成一份周期版本，租约登记时签发的额度凭条永久钉在当时版本上，
+  因此导入新版后，旧周期用量仍按原版本/原派发编号核算。
+- 租约登记核对：`POST /api/lease`（通用登记）与
+  `POST /api/quota/allocations`（登记+核对一体化）都会在登记请求中核对最新
+  已验收版本，签发凭条并把受理/拒受结果回写周期台账；额度用尽时租约标记异常。
+- 迟到回执补报：`POST /api/quota/receipts`
+  （`{"dispatch_no":"原派发编号","reported_by":"执行器"}`），或通过通用
+  `POST /api/callback` 登记「关联租约=派发编号」的回执；系统按原派发编号
+  找到凭条所属周期并回写台账。回执丢失/迟到不影响签发时已占用的额度，
+  重复导入不会返还该占用。
+- 凭条查询：`GET /api/quota/vouchers`、
+  `GET /api/quota/vouchers/dispatch/{dispatch_no}`；
+  批次查询：`GET /api/quota/batches`、`GET /api/quota/batches/{batch_no}`；
+  总览：`GET /api/quota/summary`。
+
+验收场景测试见 `backend/tests/test_quota_handover.py`（25 项全部通过），
+覆盖「Q-A=20、Q-B=-1 拒绝 Q-B」「旧周期用 3 次后导入新版仍核到 3」
+「丢失回执凭条在重复导入后不返还占用、新周期额度仍可发出」
+「补报按原派发编号核对周期、更正后的 Q-B 用于新租约」等完整链路。
+
 ## 约定
 
 - 全部模块共享`frontend/src/views/WorkbenchView.vue|tsx`和一套资源路由。

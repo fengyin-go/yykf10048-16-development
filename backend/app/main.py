@@ -7,9 +7,11 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.routers import ROUTERS
+from app.services.quota_reconcile import ReconcileError
 from app.store import store
 
 app = FastAPI(title="租约调度网关", version="1.0.0")
@@ -21,6 +23,20 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(ReconcileError)
+def reconcile_error_handler(_request, exc: ReconcileError) -> JSONResponse:
+    """核对表领域的输入/状态问题统一返回结构化错误，便于导入人员更正。"""
+    return JSONResponse(
+        status_code=400,
+        content={
+            "ok": False,
+            "code": exc.code,
+            "message": str(exc),
+            "details": exc.details,
+        },
+    )
 
 @app.get("/api/health")
 def health() -> dict[str, object]:
